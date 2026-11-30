@@ -53,8 +53,11 @@ class EmailReceipt(BaseModel):
 
 class Citation(BaseModel):
     document_id: str
+    department: str
     source: str
+    chunk_id: str
     citation: str
+    excerpt: str = ""
 
 
 class AgentReply(BaseModel):

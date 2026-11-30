@@ -4,6 +4,7 @@ import os
 
 import streamlit as st
 
+from ai_support.ui.citations import group_citations
 from ai_support.ui.client import APIClientError, SupportAPIClient
 
 st.set_page_config(page_title="UOWD AI Support Assistant", page_icon="🎓")
@@ -43,9 +44,24 @@ for index, message in enumerate(st.session_state.messages):
     with st.chat_message(message["role"]):
         st.write(message["content"])
         if message.get("citations"):
-            with st.expander("Sources"):
-                for citation in message["citations"]:
-                    st.code(citation["citation"])
+            source_groups = group_citations(message["citations"])
+            passage_count = sum(len(group.chunk_ids) for group in source_groups)
+            label = (
+                f"Sources ({len(source_groups)} knowledge base"
+                f"{'s' if len(source_groups) != 1 else ''}, {passage_count} passage"
+                f"{'s' if passage_count != 1 else ''})"
+            )
+            with st.expander(label):
+                for source_number, group in enumerate(source_groups, start=1):
+                    st.markdown(
+                        f"**[{source_number}] {group.department} Knowledge Base**  \n"
+                        f"Document ID: `{group.document_id}`"
+                    )
+                    if group.excerpts:
+                        st.caption("Most relevant evidence")
+                        st.write(group.excerpts[0])
+                    st.caption("Technical reference")
+                    st.code(f"Source URI: {group.source}\nChunk IDs: {', '.join(group.chunk_ids)}")
         if message.get("handoff_url"):
             st.link_button("Open official support page", message["handoff_url"])
         action = message.get("action")

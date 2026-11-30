@@ -75,6 +75,10 @@ def test_knowledge_search_is_audience_bound_and_llm_cannot_select_tools(
     assert llm.calls[0][1] == [injection]
     assert result.intent == "knowledge"
     assert result.citations[0].document_id == "student-registry"
+    assert result.citations[0].department == "Registry"
+    assert result.citations[0].source == "synthetic://student/registry"
+    assert result.citations[0].chunk_id == "student-chunk"
+    assert result.citations[0].excerpt == injection
     assert "profile" not in result.answer.lower()
 
 

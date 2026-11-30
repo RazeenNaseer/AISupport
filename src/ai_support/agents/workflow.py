@@ -61,6 +61,20 @@ class AgentDependencies:
     minimum_router_confidence: float = 0.55
 
 
+def _citation(result) -> Citation:
+    excerpt = " ".join(result.content.split())
+    if len(excerpt) > 700:
+        excerpt = excerpt[:697].rsplit(" ", 1)[0] + "..."
+    return Citation(
+        document_id=result.document_id,
+        department=result.department,
+        source=result.source,
+        chunk_id=result.chunk_id,
+        citation=result.citation,
+        excerpt=excerpt,
+    )
+
+
 def classify_intent(message: str, principal: Principal) -> Intent:
     normalized = message.lower()
     if any(term in normalized for term in ("human", "real person", "support agent", "handoff")):
@@ -154,14 +168,7 @@ def build_agent_graph(dependencies: AgentDependencies):
             return {
                 "action": draft,
                 "answer": "I prepared a department clarification email. Review it before sending.",
-                "citations": [
-                    Citation(
-                        document_id=result.document_id,
-                        source=result.source,
-                        citation=result.citation,
-                    )
-                    for result in available
-                ],
+                "citations": [_citation(result) for result in available],
             }
         try:
             results = search_knowledge(principal, message, department, dependencies.knowledge)
@@ -180,14 +187,7 @@ def build_agent_graph(dependencies: AgentDependencies):
             return {"answer": answer, "handoff_url": url}
         return {
             "evidence": [result.content for result in results],
-            "citations": [
-                Citation(
-                    document_id=result.document_id,
-                    source=result.source,
-                    citation=result.citation,
-                )
-                for result in results
-            ],
+            "citations": [_citation(result) for result in results],
         }
 
     def compose(state: AgentState) -> dict:

@@ -69,6 +69,19 @@ def test_login_and_chat_bind_audience_to_bearer_session(tmp_path: Path) -> None:
         == 401
     )
 
+    knowledge_response = client.post(
+        "/v1/chat", json={"message": "Where is my timetable?"}, headers=headers
+    )
+    citation = knowledge_response.json()["citations"][0]
+    assert citation == {
+        "document_id": "student-registry",
+        "department": "Registry",
+        "source": "synthetic://student/registry",
+        "chunk_id": "student-chunk",
+        "citation": "synthetic://student/registry#student-chunk",
+        "excerpt": "Use the timetable page in MyUOWD.",
+    }
+
 
 def test_department_email_requires_explicit_confirmation(tmp_path: Path) -> None:
     client, sender = _client(tmp_path)
