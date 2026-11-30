@@ -73,3 +73,12 @@ def test_container_git_metadata_uses_build_provenance(tmp_path: Path, monkeypatc
     monkeypatch.setenv("AI_SUPPORT_GIT_DIRTY", "false")
 
     assert git_metadata(tmp_path) == ("abc123", False)
+
+
+def test_container_git_metadata_accepts_unknown_build_provenance(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("AI_SUPPORT_GIT_COMMIT", "unknown")
+    monkeypatch.setenv("AI_SUPPORT_GIT_DIRTY", "true")
+
+    assert git_metadata(tmp_path) == ("unknown", True)

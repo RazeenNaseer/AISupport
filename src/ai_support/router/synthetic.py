@@ -26,6 +26,54 @@ _TOPICS: dict[str, dict[str, tuple[tuple[str, str], ...]]] = {
             ("WiFi access", "The campus wireless network rejects my student credentials"),
             ("Moodle unavailable", "My enrolled subject is missing from the learning portal"),
             ("MFA problem", "The authentication code does not work for my account"),
+            (
+                "IT support location and hours",
+                "Where is IT support located and what are its opening hours",
+            ),
+            (
+                "Contact IT support",
+                "How can I contact IT support by telephone or email",
+            ),
+            (
+                "Report an IT problem",
+                "What information should I provide when reporting an IT problem",
+            ),
+            (
+                "UOWD and UOW accounts",
+                "What is the difference between my UOWD account and my UOW account",
+            ),
+            (
+                "Activate UOW account",
+                "How do I activate my UOW account for the first time",
+            ),
+            (
+                "Reset UOW password",
+                "How do I reset the password for my UOW account",
+            ),
+            (
+                "Reset UOWD WiFi password",
+                "How do I reset my UOWD WiFi password",
+            ),
+            (
+                "Computer lab login",
+                "What credentials should I use to sign in to a computer lab",
+            ),
+            (
+                "Student email address",
+                "What is my student email address and how do I access it",
+            ),
+            (
+                "MYUOWD access",
+                "Where can I access MYUOWD and what information does it provide",
+            ),
+            (
+                "Campus printing",
+                "How can I print documents on campus",
+            ),
+            (
+                "SOLS and Moodle access",
+                "Where can I access SOLS and Moodle",
+            ),
         ),
         "Facilities": (
             (

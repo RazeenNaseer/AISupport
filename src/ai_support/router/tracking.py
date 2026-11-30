@@ -36,7 +36,7 @@ def git_metadata(project_root: Path) -> tuple[str, bool]:
     """Return commit and dirty state without failing outside Git."""
 
     image_commit = os.getenv("AI_SUPPORT_GIT_COMMIT")
-    if image_commit and image_commit != "unknown":
+    if image_commit:
         return image_commit, os.getenv("AI_SUPPORT_GIT_DIRTY", "false").lower() == "true"
 
     commit = subprocess.run(

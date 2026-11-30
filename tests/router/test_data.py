@@ -27,6 +27,30 @@ def test_synthetic_data_is_exactly_reproducible_and_realistically_assigned() -> 
     assert {record.audience for record in first} == {"student"}
 
 
+def test_student_it_data_covers_approved_support_questions() -> None:
+    records = generate_tickets("student", rows=600, seed=4686064)
+    it_descriptions = {
+        record.ticket_description.rsplit(". Reference ", maxsplit=1)[0]
+        for record in records
+        if record.final_resolving_department == "IT"
+    }
+
+    assert {
+        "Where is IT support located and what are its opening hours",
+        "How can I contact IT support by telephone or email",
+        "What information should I provide when reporting an IT problem",
+        "What is the difference between my UOWD account and my UOW account",
+        "How do I activate my UOW account for the first time",
+        "How do I reset the password for my UOW account",
+        "How do I reset my UOWD WiFi password",
+        "What credentials should I use to sign in to a computer lab",
+        "What is my student email address and how do I access it",
+        "Where can I access MYUOWD and what information does it provide",
+        "How can I print documents on campus",
+        "Where can I access SOLS and Moodle",
+    } <= it_descriptions
+
+
 def test_rule_based_intent_does_not_require_department() -> None:
     assert infer_intent("Please explain a tuition refund") == "payment_query"
     assert infer_intent("I need general advice") == "general_information"
