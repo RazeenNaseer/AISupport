@@ -48,6 +48,53 @@ From a clean clone:
 3. Open Streamlit at `http://127.0.0.1:8501`, MLflow at `http://127.0.0.1:5050`, Grafana at
    `http://127.0.0.1:3000`, and Mailpit at `http://127.0.0.1:8025`.
 
+### Settings verified on an 8 GB Apple M2 laptop
+
+Rehearsing the stack on a second team member's machine (MacBook Air M2, 8 GB memory, Docker
+Desktop limited to about 3.8 GB) exposed four setup requirements that are now documented:
+
+1. **Ollama address.** `.env.example` previously set `AI_SUPPORT_OLLAMA_HOST=http://127.0.0.1:11434`.
+   That value overrides the Compose default, so the API container looked for Ollama inside itself and
+   every chat fell back to "local answer generation is currently unavailable". The line is now
+   commented out; Compose then uses `http://ollama:11434`.
+2. **Model size.** `llama3.1` (4.9 GB) was killed for lack of memory (`llama-server process has
+   terminated: signal: killed`). The default is now `llama3.2:3b` (2.0 GB). On Apple Silicon, the
+   recommended option is native Ollama, which uses the GPU: stop the `ollama` container, run Ollama
+   on the host, and recreate the API with
+   `AI_SUPPORT_OLLAMA_HOST=http://host.docker.internal:11434 docker compose up -d --no-deps --force-recreate api`.
+3. **Chat timeout.** The Streamlit client waited 30 seconds; CPU-only generation sometimes took
+   longer, which surfaced as "The support service is unavailable or rejected the request". The
+   client timeout is now 120 seconds (`src/ai_support/ui/client.py`).
+4. **Git metadata in manual container runs.** The image has no `git` binary. The bootstrap script
+   exports `AI_SUPPORT_GIT_COMMIT` and `AI_SUPPORT_GIT_DIRTY`, but individual
+   `docker compose run ... ai-support router train` or `rag build` commands fail in their
+   registration step unless the operator exports them first:
+
+   ```bash
+   export AI_SUPPORT_GIT_COMMIT="$(git rev-parse HEAD)"
+   if [ -n "$(git status --short)" ]; then export AI_SUPPORT_GIT_DIRTY=true; else export AI_SUPPORT_GIT_DIRTY=false; fi
+   ```
+
+### Updating a knowledge document or ticket dataset
+
+The repository copies `data/` into the image, so content changes need a rebuild. For example, the
+student IT guide (`data/rag/student/documents/it.md`) was replaced with real UOWD IT account and
+support guidance, and the student and staff ticket files were expanded:
+
+1. Place the file under `data/rag/<audience>/documents/` or `data/router/<audience>/tickets.csv`.
+2. For a document, update `content_hash` in its `.metadata.json` sidecar to the file's SHA-256;
+   validation rejects a mismatch. Add matching cases to `data/rag/<audience>/benchmark.jsonl`.
+3. `uv run dvc add` the changed paths and commit the updated `.dvc` pointers.
+4. Export the Git variables above, then `docker compose build api`.
+5. `docker compose run --rm --no-deps api ai-support router train --audience <audience>`, review the
+   gate, then `... ai-support router approve --audience <audience> --model-reference candidate`.
+6. `docker compose run --rm --no-deps api ai-support rag build --audience <audience>`; a passing gate
+   updates the selected release automatically.
+7. Recreate the API (`docker compose up -d --no-deps --force-recreate api`) and re-test in the chatbot.
+
+Do not rerun `bootstrap_demo.sh`, `rag generate-sample-data` or `routers run-all --generate` after
+this, because they regenerate the synthetic files and overwrite the updated content.
+
 Every published loopback port is configurable through the `AI_SUPPORT_*_PORT` entries in
 `.env.example`; internal Compose addresses remain fixed. This permits an isolated release rehearsal
 without disrupting an existing demonstration stack.
@@ -92,6 +139,39 @@ p95, and 16.349 ms maximum latency on the arm64 development host. It proves cont
 not the Assessment 2 six-second end-to-end chat target. A real Ollama integration test passed once
 against the locally installed model, but repeatable end-to-end load and throughput measurements remain
 required before production capacity claims.
+
+### Router confidence and the data update
+
+The chat workflow hands a question to a person when router confidence is below 0.55. With the
+original synthetic staff tickets (four phrasings per department), questions worded like the staff
+knowledge base were handed off even though an answer existed. Re-training the same configuration
+offline showed "How are grades corrected after the deadline?" routed to Registry with only 0.36
+confidence, and "How can staff request software not in the catalogue?" misrouted to Facilities
+(0.37). `scripts/generate_staff_tickets.py` (seed 4686065) adds knowledge-base-aligned phrasings
+while keeping the original ones, 120 tickets per department and the 8% initial misassignment rate.
+Offline, the five staff benchmark questions then routed correctly with 0.84 to 0.94 confidence, and
+off-topic input such as "hi" stayed below the threshold (0.21), so safe handoff still works. The
+student dataset received the same treatment for IT topics (Wi-Fi reset, UOW activation, printing,
+computer labs, SOLS and Moodle), and the student RAG benchmark grew from 5 to 17 cases with 12 IT
+questions. These confidence figures come from an offline re-run and must be confirmed against the
+registered champion in MLflow.
+
+### Endpoint latency
+
+`scripts/benchmark_endpoints.py` signs in as a synthetic student and sends sequential requests to
+the endpoints users wait on. Results from `docs/performance-endpoints.json`, measured 1 Dec 2026 on a
+MacBook Air M2 (8 GB) with Docker Desktop and `llama3.2:3b`:
+
+| Endpoint | Requests | p50 (ms) | p95 (ms) | Errors | Notes |
+|---|---:|---:|---:|---:|---|
+| `/health` | 100 | 1.233 | 2.302 | 0 | M2 8 GB, Docker Desktop, measured 1 Dec 2026 |
+| `/v1/router/student/predict` | 50 | 2.8 | 27.8 | 0 | 23.9 requests/s; max 1,624.6 ms on the first, cold call |
+| `/v1/rag/student/search` | 50 | 31.7 | 220.7 | 0 | 12.8 requests/s; embedding plus hybrid PostgreSQL search |
+| `/v1/chat` (llama3.2:3b) | 6 | 1,753.9 | 5,743.9 | 0 | 0.37 requests/s after one warm-up call |
+
+Chat is the bottleneck: generation takes about 1.8 s typically and 5.7 s at p95, against 3 ms for
+routing and 32 ms for retrieval. The p95 meets the six-second target, but only narrowly and from six
+sequential requests on one machine; it does not show behaviour under concurrent load.
 
 The clearest measured packaging bottleneck is the 5.34 GB unified image, caused by combining training,
 RAG, and serving dependencies. The first scaling step is to split trainer/indexer and runtime images.
@@ -171,68 +251,74 @@ the project does not invent a cloud price without those inputs.
 - Synthetic tickets and tiny RAG benchmarks make the perfect scores optimistic.
 - The groundedness metric is an evidence-term proxy, not expert factual review.
 - The stack is prepared locally rather than reachable beyond one developer machine.
-- End-to-end chat load, training duration, recovery time, and backup restoration are not yet measured.
+- Chat latency is measured only for six sequential requests; concurrent load, training duration,
+  recovery time, and backup restoration are not yet measured.
 - The second embedding profile and CrossEncoder are configurable but lack a recorded comparison run.
 - The full image is large, Ollama/model startup is hardware-dependent, and the first bootstrap is slow.
 - Alert notification delivery needs an institution-approved receiver.
 - Team contribution evidence must match real Git authors before submission.
+- Docker Desktop on macOS cannot use the Apple GPU, so container Ollama runs on CPU. On 8 GB machines
+  only small models fit (`llama3.2:3b`), trading answer quality for the ability to run at all.
+- The router confidence threshold makes handoff depend on training-data coverage: questions phrased
+  unlike any ticket are handed off even when the knowledge base can answer them.
+- Only the student collection has the detailed IT guide; staff IT content is still a short synthetic
+  document, so staff IT questions may be handed off by design.
+- Manual `docker compose run` training commands need the Git variables exported first (Section 2).
 
 ## 9. Reflection and lessons learned
 
 The build confirmed the central Assessment 2 idea: safe failure and traceability matter more than an
-impressive standalone model. The original design treated the assistant as a modular monolith with an
-audience-filtered knowledge system, a simple department router, citations, and human handoff. The
-implementation kept those principles but made isolation more explicit. Student and staff users now
-have separate supervised models, source collections, benchmarks, release manifests, and policy checks.
-This increased the number of experiments and operational objects, but it made authorization failures
-easier to test and explain. Visitor support was removed to keep a demonstrable vertical slice, while
-profile lookup and confirmed email were added because they tested whether agentic behavior could be
-bounded by backend policy.
+impressive standalone model. We kept the modular monolith, audience-filtered knowledge, simple router,
+citations and human handoff, but made isolation more explicit.
 
-Performance results must be interpreted cautiously. Both synthetic router holdouts exceeded the 90%
-target with perfect accuracy and macro-F1, and both five-case RAG benchmarks exceeded the 95%
-citation target. Those results show that the pipelines, gates, and metrics work; they do not show that
-real tickets or policies will be equally easy. The recorded health latency is far below the six-second
-target but excludes retrieval and generation. The honest conclusion is therefore that routing and
-retrieval functionality meet the assessment benchmarks while the end-to-end latency target remains
-unproven under load. This distinction is more valuable than presenting an unrelated fast health check
-as chatbot performance.
+| Assessment 2 decision | What we built | Why it differs |
+|---|---|---|
+| Visitors, students and staff | Authenticated students and staff only | Kept a demonstrable vertical slice |
+| One shared, filtered knowledge base | Separate student and staff collections, benchmarks and releases | Leakage became testable (0.0 cross-audience rate) |
+| Simple department router | Two registered TF-IDF routers with a promotion gate | Rollback through MLflow aliases without rebuilding |
+| Local LLM (llama3.1) | `llama3.2:3b`, optionally native Ollama | 8 GB laptops could not hold the larger model |
+| RAG chatbot | LangGraph workflow with allow-listed tools | Policy code, not the LLM, decides tools and side effects |
 
-Three trade-offs shaped the result. First, TF-IDF and logistic regression were chosen over a transformer
-router. This gives fast, explainable training and reliable CPU deployment but will handle ambiguous or
-multilingual tickets less effectively. Second, the local Compose stack maximizes reproducibility and
-privacy but does not provide TLS, high availability, or institutional identity. Third, training and
-serving share one image. That simplified the bootstrap and guaranteed compatible libraries, but created
-a 5.34 GB artifact. With more time, the team would retain the explainable baseline until real data
-justifies a more complex router, deploy behind university SSO/TLS, and split offline and runtime images.
+Performance must be read cautiously. Both router holdouts and every RAG benchmark scored 1.0, beating
+the 90% routing and 95% citation targets, but on deliberately separable synthetic data. Chat measured 1.8 s
+at p50 and 5.7 s at p95, just inside the six-second target, but only across six sequential requests;
+load behaviour is unproven, and on CPU-only Docker a cold first answer exceeded 30 seconds. Testing with realistic questions also showed that perfect holdout
+scores hid a coverage gap: the staff router sent a grade-correction question to handoff at 0.36
+confidence although the answer existed. Adding knowledge-base-aligned tickets raised confidence to
+0.84-0.94, which taught us that the training data, not the model, limited routing.
+
+Three trade-offs shaped the result. First, TF-IDF and logistic regression instead of a transformer
+router: fast, explainable CPU training, but weak on unseen phrasing, as the confidence gap showed.
+Second, a smaller local model and a 120-second client timeout: the system runs on an ordinary laptop
+and keeps data local, at the cost of answer quality and speed. Third, one image for training and
+serving: a simple bootstrap and guaranteed compatible libraries, but a 5.34 GB image with no `git`
+binary, which broke manual training runs until we exported the commit explicitly. With more time we
+would split offline and runtime images, run Ollama on GPU hardware, and collect real labelled tickets.
 
 The system is ready to demonstrate deterministic data generation, four orchestrated pipelines, model
-registration, audience-filtered retrieval, controlled tools, rollback, and observable API behavior. It
-is not ready to process university data. The first three production fixes would be institutional SSO and
-managed secrets; a representative, department-reviewed dataset and knowledge corpus; and tested
-end-to-end capacity, backup, alert delivery, and recovery. These address identity, evidence quality, and
-operational continuity before adding features.
+registration, audience-filtered retrieval, controlled tools, rollback and observable API behaviour. It
+is not ready for university data. The three things to fix first are institutional SSO with managed
+secrets; representative, department-reviewed tickets and knowledge; and measured end-to-end capacity
+with tested alert delivery, backup and recovery.
 
-Within six months, dependencies and container bases will age, articles will approach their review dates,
-ticket language will drift, and local model revisions may disappear upstream. Dependency automation
-and CI should expose incompatible upgrades; department knowledge owners should notice expiry and gap
-alerts; the ML owner should review confidence and labelled performance; and the deployment owner
-should verify backups and alerts. Version-pinned source models and immutable manifests reduce the risk
-but do not replace ownership.
+Within six months, dependencies and base images will age, knowledge articles will reach their review
+dates, ticket wording will drift and upstream model revisions may disappear. CI and dependency checks
+should expose incompatible upgrades, expiry and knowledge-gap records should alert department owners,
+falling router confidence and rising handoffs should alert the ML owner, and the deployment owner
+should notice failed backups or alerts. Pinned revisions and immutable manifests reduce the risk but
+do not replace ownership.
 
-One process problem is already visible: the repository history and README contribution section do not
-yet provide consistent evidence for every group member. That is a teamwork and submission-control
-failure, not something that should be hidden or repaired with fabricated attribution. The corrective
-action is for each member to review a real area, contribute identifiable final work, and update the
-contribution statement to match genuine commits. The same principle applies to all reported results:
-the group should demonstrate them, preserve evidence, and remove claims it cannot collectively explain.
+The incremental delivery approach was useful. Building authentication and model provenance before the
+agent workflow exposed boundary errors while they were small, and mocked LLM tests kept CI
+deterministic. The remaining lesson is that deployment rehearsal must start earlier: image size, model
+memory, warm-up time and clean-clone behaviour are system qualities that unit tests cannot reveal.
 
-The incremental delivery approach was also useful. Building authentication and model provenance before
-the agent workflow exposed boundary errors while they were still small, and mocked LLM tests kept CI
-deterministic. The remaining lesson is that deployment rehearsal must begin earlier: image size, model
-warm-up, persistent-volume initialization, and clean-clone behavior are system qualities that unit tests
-cannot reveal. Future iterations should run the isolated acceptance rehearsal at every release candidate,
-retain its privacy-safe result, and treat an unexplained operational failure as a failed release.
+**Teamwork.** _[Group to complete with a real event: one thing that went wrong and what the group
+changed. For example, whether early work concentrated in one member's commits and how the group then
+divided pipeline, data, deployment testing and documentation across members, using branches and pull
+requests.]_ Rehearsing the stack on a second member's 8 GB laptop was itself valuable: it surfaced
+the Ollama address, memory, timeout and Git-metadata problems that a single development machine had
+hidden, so we now treat a clean rehearsal on a different machine as part of every release.
 
 ## 10. References and disclosure
 
@@ -249,6 +335,8 @@ Implementation choices use official documentation for [UV](https://docs.astral.s
 [GitHub Actions](https://docs.github.com/actions). The final submitted report should format these URLs
 in the institution's required citation style and include access dates if required.
 
-OpenAI Codex assisted with implementation, testing, and documentation. The project group remains
+OpenAI Codex assisted with implementation, testing, and documentation. Anthropic Claude assisted with
+the final-build troubleshooting, the staff ticket generator, the endpoint benchmark script and
+documentation updates. The project group remains
 responsible for reviewing every change, validating every measurement, following the lecturer's
 generative-AI policy, and being able to explain the submitted system.

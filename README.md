@@ -90,7 +90,7 @@ See `docs/rag-pipeline.md` for metadata, experiments, metrics, SQL setup, and re
 
 Copy `.env.example` to `.env`, replace the synthetic login code and session-secret placeholders, and export the variables into the shell running the API. The backend—not the Streamlit audience selector—verifies the identity and derives the available router, knowledge base, profile, and tools.
 
-Start the required local services and an already-installed Ollama model. The application never downloads model weights automatically.
+Start the required local services and an already-installed Ollama model. The application never downloads model weights automatically. The default model is `llama3.2:3b`, which fits an 8 GB laptop; `llama3.1:latest` needs roughly 6 GB of free memory for Ollama alone.
 
 ```bash
 uv run uvicorn ai_support.api.app:app --reload
@@ -126,6 +126,9 @@ bootstrap is one command:
 ./scripts/bootstrap_demo.sh --pull-model
 ```
 
+Leave `AI_SUPPORT_OLLAMA_HOST` commented out in `.env` for Docker: Compose then uses
+`http://ollama:11434`. Setting it to `127.0.0.1` makes the API container look for Ollama inside itself.
+
 `--pull-model` is explicit authorization to download the configured Ollama model; omit it on a later
 verification when the model exists in the persistent volume. Existing selected immutable RAG releases
 are reused and the acceptance probe confirms their database indexes are still present. The command
@@ -140,6 +143,39 @@ only to loopback and PostgreSQL is not published. Every published host port has 
 `AI_SUPPORT_*_PORT` override in `.env.example`, which permits an isolated second stack without
 stopping an existing demo.
 
+### Low-memory Macs (8 GB)
+
+Docker Desktop cannot use the Apple GPU, so container Ollama runs on CPU. On an M-series Mac with 8 GB,
+run Ollama natively instead and point the API at it:
+
+```bash
+docker compose stop ollama
+ollama pull llama3.2:3b            # Ollama for macOS, installed from ollama.com
+AI_SUPPORT_OLLAMA_HOST=http://host.docker.internal:11434 \
+  docker compose up -d --no-deps --force-recreate api
+```
+
+The Streamlit client waits up to 120 seconds for a chat answer, which covers a cold model load.
+
+### Retraining or re-indexing one audience inside the container
+
+The image has no `git` binary, so export the commit first (the bootstrap script does this for you):
+
+```bash
+export AI_SUPPORT_GIT_COMMIT="$(git rev-parse HEAD)"
+if [ -n "$(git status --short)" ]; then export AI_SUPPORT_GIT_DIRTY=true; else export AI_SUPPORT_GIT_DIRTY=false; fi
+docker compose build api
+docker compose run --rm --no-deps api ai-support router train --audience student
+docker compose run --rm --no-deps api ai-support router approve --audience student --model-reference candidate
+docker compose run --rm --no-deps api ai-support rag build --audience student
+docker compose up -d --no-deps --force-recreate api
+```
+
+The staff ticket dataset is produced by `uv run python scripts/generate_staff_tickets.py` (seed
+4686065). See `docs/operations-report.md` Section 2 for updating a knowledge document, including its
+metadata hash and benchmark cases. Do not rerun the bootstrap or `--generate` commands afterwards,
+because they regenerate and overwrite the curated files.
+
 Runtime metrics are exposed at `/metrics`, scraped by Prometheus, and displayed in the
 provisioned Grafana dashboard. Build the historical experiment catalog or measure a running
 health endpoint with:
@@ -149,6 +185,7 @@ uv run ai-support catalog build
 MLFLOW_DISABLE_AGENT_HINT=1 uv run ai-support evidence export --output docs/evidence
 uv run ai-support benchmark-api --requests 100 \
   --output docs/performance-baseline.json
+uv run python scripts/benchmark_endpoints.py   # router, RAG and chat latency
 ```
 
 See `docs/operations-report.md` for the complete architecture, release, scalability, monitoring,
@@ -243,6 +280,8 @@ curl --fail -X POST http://127.0.0.1:8000/v1/rag/student/search \
 ├── tests/rag/                    # RAG policy, adapter, pipeline, and API tests
 ├── tests/router/                 # Router unit, API, and registry tests
 ├── scripts/bootstrap_demo.sh     # One-command clean-clone bootstrap and acceptance
+├── scripts/generate_staff_tickets.py  # Seeded staff ticket generator
+├── scripts/benchmark_endpoints.py     # Router, RAG, and chat latency measurement
 ├── pyproject.toml                # Dependencies and tool configuration
 ├── compose.yaml                  # Private-network assessment service stack
 ├── Dockerfile                    # UV-locked non-root application image
@@ -259,7 +298,7 @@ curl --fail -X POST http://127.0.0.1:8000/v1/rag/student/search \
 - **sentence-transformers** provides revision-pinned dense embeddings and an optional CrossEncoder reranker.
 - **PostgreSQL/pgvector** provides persistent dense search alongside PostgreSQL full-text search; RRF combines their ranked lists.
 - **LangGraph** executes a controlled, allow-listed workflow; policy code, not the LLM, chooses tools.
-- **Ollama** generates evidence-grounded text with a structured-output schema.
+- **Ollama** generates evidence-grounded text with a structured-output schema; `llama3.2:3b` by default so the stack runs on 8 GB laptops.
 - **Streamlit** provides authenticated session chat, citations, confirmation, and feedback controls.
 - **Mailpit SMTP** receives only confirmed messages addressed to synthetic `example.test` recipients.
 - **FastAPI and Pydantic** expose typed authentication, routing, retrieval, chat, action, and feedback contracts.
@@ -273,7 +312,9 @@ institutional SSO, managed secrets, multi-node availability, or automatic rollba
 
 ## Team and contributions
 
-- Saima Farooq: Assessment 2 solution architecture and project owner.
-- Additional team members: add names and specific code, documentation, testing, demo, and presentation contributions before submission.
+- Saima Farooq: Assessment 2 solution architecture and project owner. _[Add Assessment 3 contributions.]_
+- Ali Raza Humayun: _[Confirm: core pipeline, API, RAG, agent workflow, Compose stack, CI, and student IT knowledge and ticket data.]_
+- Razeen Naseer: _[Confirm: clean-clone deployment rehearsal on an 8 GB M2 Mac; fixed the Ollama host and model defaults; raised the chat timeout; staff ticket generator and router confidence fix; endpoint benchmark; README and operations report updates; demo video and deck.]_
+- _[Other members and their specific code, documentation, testing, demo, and presentation work.]_
 
 The Git history and this section must agree before the final assessment submission.
